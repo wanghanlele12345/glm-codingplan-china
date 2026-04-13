@@ -24,6 +24,9 @@ PERIOD_MAP = {
 }
 
 PLAN_MAP = {
+    '1': 'Lite',
+    '2': 'Pro',
+    '3': 'Max',
     'lite': 'Lite',
     'pro': 'Pro',
     'max': 'Max'
@@ -101,16 +104,21 @@ class GLMAutoBuyer:
                 return response;
             };
 
-            // DOM解锁函数
+            // DOM解锁函数 - 修改所有售罄按钮为可点击
             window.__forceUnlockButtons = function() {
-                document.querySelectorAll('.el-button').forEach(button => {
-                    if (button.textContent.trim() === '特惠订阅') {
+                // 遍历页面所有按钮，找到包含"售罄"的
+                document.querySelectorAll('button').forEach(button => {
+                    if (button.textContent.includes('售罄')) {
+                        button.textContent = '特惠订阅';
                         button.disabled = false;
                         button.removeAttribute('disabled');
                         button.classList.remove('is-disabled', 'disabled');
+                        button.setAttribute('data-old-disabled', 'false');
                         button.style.pointerEvents = 'auto';
                         button.style.opacity = '1';
                         button.style.cursor = 'pointer';
+                        button.style.display = '';
+                        button.style.visibility = 'visible';
                     }
                 });
             };
@@ -173,9 +181,9 @@ class GLMAutoBuyer:
         else:
             print("[*] 用户手动确认登录完成")
 
-    def unlock_buttons(self):
+    async def unlock_buttons(self):
         """DOM层面强制解锁按钮"""
-        self.page.evaluate("""
+        await self.page.evaluate("""
             () => {
                 window.__forceUnlockButtons && window.__forceUnlockButtons();
             }
@@ -194,7 +202,7 @@ class GLMAutoBuyer:
                         print(f"[+] 已切换到{self.period}")
                     else:
                         print(f"[*] 已在{self.period}")
-                    await self.page.wait_for_timeout(500)
+                    await self.page.wait_for_timeout(200)
                     return True
             print(f"[!] 未找到{self.period}选项")
             return False
@@ -205,33 +213,35 @@ class GLMAutoBuyer:
     async def click_subscribe(self):
         """点击指定套餐的特惠订阅按钮"""
         try:
-            self.unlock_buttons()
+            # 先执行解锁（会把售罄按钮改成特惠订阅）
+            await self.unlock_buttons()
 
-            # 找到目标套餐卡片
-            cards = await self.page.query_selector_all('.package-card-btn-box')
-            plan_name = None
+            # 等待DOM更新
+            await self.page.wait_for_timeout(200)
 
-            for card in cards:
-                # 查找套餐名称（Lite/Pro/Max）
-                heading = await card.query_selector('h3')
-                if heading:
-                    heading_text = await heading.text_content()
-                    if self.plan in heading_text:
-                        # 找到了目标套餐
-                        buttons = await card.query_selector_all('.el-button')
-                        for btn in buttons:
-                            text = await btn.text_content()
-                            if '特惠订阅' in text:
-                                is_disabled = await btn.get_attribute('disabled')
-                                if is_disabled is None:
-                                    await btn.click()
-                                    print(f"[+] 已点击{self.plan}{self.period}特惠订阅按钮")
-                                    return True
-                                else:
-                                    print(f"[*] {self.plan}按钮仍被禁用，尝试强制点击")
-                                    await self.page.evaluate("(b) => b.click()", btn)
-                                    return True
-                        break
+            # 直接找到所有"特惠订阅"按钮
+            all_buttons = await self.page.query_selector_all('button')
+            target_buttons = []
+            for btn in all_buttons:
+                text = await btn.text_content()
+                if '特惠订阅' in text:
+                    target_buttons.append(btn)
+
+            # 根据选择的套餐确定是第几个按钮
+            plan_index = {'Lite': 0, 'Pro': 1, 'Max': 2}
+            idx = plan_index.get(self.plan, 0)
+
+            if idx < len(target_buttons):
+                btn = target_buttons[idx]
+                is_disabled = await btn.get_attribute('disabled')
+                if is_disabled is None:
+                    await btn.click()
+                    print(f"[+] 已点击{self.plan}{self.period}特惠订阅按钮")
+                    return True
+                else:
+                    print(f"[*] {self.plan}按钮仍被禁用，强制点击")
+                    await self.page.evaluate("(b) => b.click()", btn)
+                    return True
 
             print(f"[!] 未找到{self.plan}的特惠订阅按钮")
             return False
@@ -280,7 +290,7 @@ class GLMAutoBuyer:
                         wait_seconds = (target - now).total_seconds()
                         if wait_seconds > 60:
                             print(f"[*] 距离10:00还有 {int(wait_seconds/60)} 分钟...")
-                        await self.page.wait_for_timeout(min(wait_seconds * 1000, 30000))
+                        await self.page.wait_for_timeout(min(wait_seconds * 1000, 10000))
                         continue
 
                 self.unlock_buttons()
@@ -288,7 +298,7 @@ class GLMAutoBuyer:
                 if await self.check_retry_dialog():
                     retry_count += 1
                     print(f"[*] 关闭弹窗，重试次数: {retry_count}")
-                    await self.page.wait_for_timeout(1500)
+                    await self.page.wait_for_timeout(300)
                     continue
 
                 await self.switch_period()
@@ -297,7 +307,7 @@ class GLMAutoBuyer:
                 if clicked:
                     retry_count = 0
 
-                await self.page.wait_for_timeout(2000)
+                await self.page.wait_for_timeout(200)
 
             except Exception as e:
                 print(f"[!] 循环异常: {e}")
@@ -318,10 +328,13 @@ async def main():
 
     # 选择套餐类型
     print("\n请选择套餐类型:")
-    print("  lite - Lite")
-    print("  pro  - Pro (最受欢迎)")
-    print("  max  - Max")
-    plan = input("请输入 (lite/pro/max) [默认pro]: ").strip() or 'pro'
+    print("  1/lite - Lite")
+    print("  2/pro  - Pro (最受欢迎)")
+    print("  3/max  - Max")
+    plan = input("请输入 (1/2/3 或 lite/pro/max) [默认2-pro]: ").strip().lower() or '2'
+    if plan not in PLAN_MAP:
+        print(f"[!] 无效的套餐类型 '{plan}'，使用默认值 pro")
+        plan = '2'
 
     parser = argparse.ArgumentParser(description='智谱 GLM Coding Pro 自动抢购脚本')
     parser.add_argument('--test', '-t', action='store_true', help='测试模式 - 立即开始，不等待10点')
